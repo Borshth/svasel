@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Activity Monitor — Камера</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="layout">
+
+        <div class="main">
+            <div class="frame">
+                <img src="{{ url_for('video_feed') }}" alt="camera stream">
+            </div>
+
+            <div class="side">
+                <div class="panel">
+                    <h2>Обнаружено</h2>
+                    <ul id="stats"></ul>
+                    <p id="empty">Ничего не найдено</p>
+                </div>
+
+                <div class="panel">
+                    <h2>Запись</h2>
+
+                    <div class="rec-status">
+                        <span id="rec-dot" class="dot"></span>
+                        <span id="rec-text">остановлена</span>
+                    </div>
+
+                    <div class="timer-setting">
+                        <div class="timer-label">
+                            <span>Интервал между снимками</span>
+                            <span id="timer-value" class="timer-value">10 с</span>
+                        </div>
+                        <input type="range" id="timer-range" min="10" max="60" step="1" value="10">
+                        <div class="timer-hint">снимки сохраняются в папку snapshots/</div>
+                    </div>
+
+                    <div class="btns">
+                        <button id="btn-start" type="button">Начать</button>
+                        <button id="btn-stop" type="button">Остановить</button>
+                    </div>
+
+                    <div class="info">
+                        <div>Снимков: <span id="snap-count">0</span></div>
+                        <div>Строк в CSV: <span id="csv-rows">0</span></div>
+                    </div>
+
+                    <a id="btn-export" class="export" href="/export/csv">Скачать CSV</a>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel schedule-panel">
+            <h2>Расписание записи</h2>
+
+            <form id="schedule-form" class="sch-form" autocomplete="off">
+                <div class="field field-days">
+                    <span class="field-label">Дни недели</span>
+                    <div class="days">
+                        <label><input type="checkbox" class="day-check" value="0"><span>Пн</span></label>
+                        <label><input type="checkbox" class="day-check" value="1"><span>Вт</span></label>
+                        <label><input type="checkbox" class="day-check" value="2"><span>Ср</span></label>
+                        <label><input type="checkbox" class="day-check" value="3"><span>Чт</span></label>
+                        <label><input type="checkbox" class="day-check" value="4"><span>Пт</span></label>
+                        <label><input type="checkbox" class="day-check" value="5"><span>Сб</span></label>
+                        <label><input type="checkbox" class="day-check" value="6"><span>Вс</span></label>
+                    </div>
+                </div>
+
+                <div class="field field-start">
+                    <label class="field-label" for="sch-start">Начало</label>
+                    <input type="time" id="sch-start" required>
+                </div>
+
+                <div class="field field-end">
+                    <label class="field-label" for="sch-end">Конец</label>
+                    <input type="time" id="sch-end" required>
+                </div>
+
+                <div class="field field-enabled">
+                    <span class="field-label">Статус</span>
+                    <label class="check">
+                        <input type="checkbox" id="sch-enabled" checked>
+                        <span>Включено</span>
+                    </label>
+                </div>
+
+                <div class="field field-buttons">
+                    <button type="submit" id="sch-submit">Добавить</button>
+                    <button type="button" id="sch-cancel" class="hidden">Отмена</button>
+                </div>
+            </form>
+
+            <table class="sch-table">
+                <thead>
+                    <tr>
+                        <th>Дни</th>
+                        <th>Начало</th>
+                        <th>Конец</th>
+                        <th>Статус</th>
+                        <th>Действия</th>
+                    </tr>
+                </thead>
+                <tbody id="schedule-body"></tbody>
+            </table>
+            <p id="schedule-empty" class="empty-note">Расписание пусто</p>
+        </div>
+
+    </div>
+
+    <script>
+        const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+        // ---------------- Статистика ----------------
+        async function updateStats() {
+            try {
+                const res = await fetch('/stats');
+                const data = await res.json();
+                const list = document.getElementById('stats');
+                const empty = document.getElementById('empty');
+                list.innerHTML = '';
+                if (data.length === 0) {
+                    empty.style.display = 'block';
+                } else {
+                    empty.style.display = 'none';
+                    for (const item of data) {
+                        const li = document.createElement('li');
+                        li.textContent = item;
+                        list.appendChild(li);
+                    }
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        // ---------------- Запись ----------------
+        const timerRange = document.getElementById('timer-range');
+        const timerValue = document.getElementById('timer-value');
+        let intervalSynced = false;
+
+        async function updateRecording() {
+            try {
+                const res = await fetch('/recording/status');
+                const s = await res.json();
+
+                document.getElementById('rec-dot').classList.toggle('active', s.active);
+
+                let text = 'остановлена';
+                if (s.active) {
+                    const base = s.source === 'schedule'
+                        ? 'идёт запись (по расписанию)'
+                        : 'идёт запись';
+                    text = (s.next_in !== null && s.next_in !== undefined)
+                        ? `${base} · след. снимок через ${s.next_in} с`
+                        : base;
+                }
+                document.getElementById('rec-text').textContent = text;
+
+                document.getElementById('snap-count').textContent = s.snapshots;
+                document.getElementById('csv-rows').textContent = s.csv_rows;
+                document.getElementById('btn-export').style.display =
+                    s.csv_exists ? 'inline-block' : 'none';
+
+                if (!intervalSynced && s.interval) {
+                    timerRange.value = s.interval;
+                    timerValue.textContent = s.interval + ' с';
+                    intervalSynced = true;
+                }
+
+                timerRange.disabled = s.active;
+            } catch (e) { console.error(e); }
+        }
+
+        timerRange.addEventListener('input', () => {
+            timerValue.textContent = timerRange.value + ' с';
+        });
+        timerRange.addEventListener('change', async () => {
+            try {
+                await fetch('/recording/interval', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ seconds: Number(timerRange.value) })
+                });
+            } catch (e) { console.error(e); }
+        });
+
+        document.getElementById('btn-start').addEventListener('click', async () => {
+            await fetch('/recording/start', { method: 'POST' });
+            updateRecording();
+        });
+        document.getElementById('btn-stop').addEventListener('click', async () => {
+            await fetch('/recording/stop', { method: 'POST' });
+            updateRecording();
+        });
+
+        // ---------------- Расписание ----------------
+        let schedule = [];
+        let editingId = null;
+
+        const form = document.getElementById('schedule-form');
+        const submitBtn = document.getElementById('sch-submit');
+        const cancelBtn = document.getElementById('sch-cancel');
+
+        async function loadSchedule() {
+            try {
+                const res = await fetch('/schedule');
+                schedule = await res.json();
+                renderSchedule();
+            } catch (e) { console.error(e); }
+        }
+
+        function renderSchedule() {
+            const tbody = document.getElementById('schedule-body');
+            const empty = document.getElementById('schedule-empty');
+            tbody.innerHTML = '';
+            empty.style.display = schedule.length === 0 ? 'block' : 'none';
+
+            for (const entry of schedule) {
+                const tr = document.createElement('tr');
+                if (editingId === entry.id) tr.classList.add('editing');
+
+                const tdDays = document.createElement('td');
+                tdDays.textContent = (entry.days || []).map(d => DAY_NAMES[d]).join(', ') || '—';
+
+                const tdStart = document.createElement('td');
+                tdStart.textContent = entry.start;
+
+                const tdEnd = document.createElement('td');
+                tdEnd.textContent = entry.end;
+
+                const tdStatus = document.createElement('td');
+                const badge = document.createElement('span');
+                badge.className = 'badge ' + (entry.enabled ? 'on' : 'off');
+                badge.textContent = entry.enabled ? 'вкл' : 'выкл';
+                tdStatus.appendChild(badge);
+
+                const tdActions = document.createElement('td');
+                tdActions.className = 'actions';
+
+                const btnEdit = document.createElement('button');
+                btnEdit.type = 'button';
+                btnEdit.className = 'btn-edit';
+                btnEdit.textContent = 'Изменить';
+                btnEdit.addEventListener('click', () => startEdit(entry));
+
+                const btnDel = document.createElement('button');
+                btnDel.type = 'button';
+                btnDel.className = 'btn-del';
+                btnDel.textContent = 'Удалить';
+                btnDel.addEventListener('click', () => deleteEntry(entry.id));
+
+                tdActions.appendChild(btnEdit);
+                tdActions.appendChild(btnDel);
+
+                tr.appendChild(tdDays);
+                tr.appendChild(tdStart);
+                tr.appendChild(tdEnd);
+                tr.appendChild(tdStatus);
+                tr.appendChild(tdActions);
+                tbody.appendChild(tr);
+            }
+        }
+
+        function startEdit(entry) {
+            editingId = entry.id;
+            document.querySelectorAll('.day-check').forEach(cb => {
+                cb.checked = (entry.days || []).includes(Number(cb.value));
+            });
+            document.getElementById('sch-start').value = entry.start;
+            document.getElementById('sch-end').value = entry.end;
+            document.getElementById('sch-enabled').checked = !!entry.enabled;
+
+            submitBtn.textContent = 'Сохранить';
+            cancelBtn.classList.remove('hidden');
+            renderSchedule();
+            document.getElementById('sch-start').focus();
+        }
+
+        function resetScheduleForm() {
+            editingId = null;
+            form.reset();
+            document.getElementById('sch-enabled').checked = true;
+            submitBtn.textContent = 'Добавить';
+            cancelBtn.classList.add('hidden');
+            renderSchedule();
+        }
+
+        cancelBtn.addEventListener('click', resetScheduleForm);
+
+        form.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+
+            const days = [...document.querySelectorAll('.day-check:checked')]
+                .map(cb => Number(cb.value));
+            const start = document.getElementById('sch-start').value;
+            const end = document.getElementById('sch-end').value;
+            const enabled = document.getElementById('sch-enabled').checked;
+
+            if (days.length === 0) {
+                alert('Выберите хотя бы один день недели');
+                return;
+            }
+            if (!start || !end) {
+                alert('Укажите время начала и конца');
+                return;
+            }
+
+            const payload = { days, start, end, enabled };
+            const url = editingId === null
+                ? '/schedule/add'
+                : `/schedule/update/${editingId}`;
+
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    alert(data.error || 'Ошибка сохранения расписания');
+                    return;
+                }
+                resetScheduleForm();
+                await loadSchedule();
+            } catch (e) {
+                console.error(e);
+                alert('Ошибка сети');
+            }
+        });
+
+        async function deleteEntry(id) {
+            if (!confirm('Удалить запись расписания?')) return;
+            try {
+                const res = await fetch(`/schedule/delete/${id}`, { method: 'POST' });
+                if (!res.ok) {
+                    alert('Не удалось удалить запись');
+                    return;
+                }
+                if (editingId === id) resetScheduleForm();
+                await loadSchedule();
+            } catch (e) {
+                console.error(e);
+                alert('Ошибка сети');
+            }
+        }
+
+        // ---------------- Инициализация ----------------
+        updateStats();
+        updateRecording();
+        loadSchedule();
+
+        setInterval(updateStats, 500);
+        setInterval(updateRecording, 500);
+    </script>
+</body>
+</html>
