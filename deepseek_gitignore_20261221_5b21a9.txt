@@ -1,0 +1,7 @@
+best.pt
+snapshots/
+detections.csv
+__pycache__/
+*.pyc
+.venv/
+venv/
